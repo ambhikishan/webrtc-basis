@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Manual P2P 1080p Stream</title>
+    <style>
+        body { font-family: sans-serif; background: #1a1a1a; color: white; padding: 20px; display: flex; flex-direction: column; gap: 15px; max-width: 800px; margin: auto; }
+        textarea { width: 100%; height: 100px; background: #333; color: #0f0; border: 1px solid #555; padding: 10px; font-family: monospace; font-size: 12px; }
+        button { padding: 12px; cursor: pointer; background: #007bff; color: white; border: none; font-size: 16px; border-radius: 4px; }
+        button:disabled { background: #555; cursor: not-allowed; }
+        h3 { border-bottom: 1px solid #444; padding-bottom: 5px; margin-bottom: 5px; }
+        .step { background: #2a2a2a; padding: 15px; border-radius: 8px; border: 1px solid #444; }
+        video { width: 100%; background: black; margin-top: 10px; border: 2px solid #555; }
+        .status { color: #ffeb3b; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h1>Manual WebRTC (1080p + Audio)</h1>
+    <div class="status" id="statusMessage">Status: Idle</div>
+
+    <video id="videoDisplay" autoplay playsinline controls></video>
+
+    <div class="step" id="step1">
+        <h3>Step 1: For the SENDER</h3>
+        <p>Click this to capture screen (1080p/60fps) and generate your Offer code.</p>
+        <button id="createOfferBtn" onclick="createOffer()">Generate Offer</button>
+    </div>
+
+    <div class="step">
+        <h3>Step 2: Exchange Data</h3>
+        <p>Paste the code you received from your friend here:</p>
+        <textarea id="remoteSdp" placeholder="Paste the text from your friend here..."></textarea>
+        <br><br>
+        <button id="acceptBtn" onclick="acceptRemote()">Accept & Connect</button>
+    </div>
+
+    <div class="step">
+        <h3>Step 3: Your Code (Copy and send this)</h3>
+        <p>Wait for this box to fill, then copy EVERYTHING and send it to your friend.</p>
+        <textarea id="localSdp" readonly placeholder="Waiting for generation..."></textarea>
+        <button onclick="copyToClipboard()">Copy to Clipboard</button>
+    </div>
+
+    <script>
+        const config = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+        const peerConnection = new RTCPeerConnection(config);
+        
+        let isOfferer = false;
+
+        // 1. Setup Media Handling (Receiver Side)
+        peerConnection.ontrack = (event) => {
+            document.getElementById('videoDisplay').srcObject = event.streams[0];
+            updateStatus("Connected! Video received.");
+        };
+
+        // 2. Wait for ICE Candidates to complete before showing the code
+        // This trick prevents you from having to copy-paste 20 different keys.
+        peerConnection.onicecandidate = (event) => {
+            if (event.candidate === null) {
+                // Gathering finished, update the text box with the FULL package
+                document.getElementById('localSdp').value = JSON.stringify(peerConnection.localDescription);
+                updateStatus("Code ready! Copy Step 3 and send it.");
+            }
+        };
+
+        // --- LOGIC FOR SENDER ---
+        async function createOffer() {
+            isOfferer = true;
+            updateStatus("Requesting Screen Access...");
+            
+            try {
+                // Force 1080p 120fps
+                const stream = await navigator.mediaDevices.getDisplayMedia({
+                    audio: true, 
+                    video: { width: 1920, height: 1080, frameRate: 120 }
+                });
+                
+                // Add tracks to connection
+    stream.getTracks().forEach(track => peerConnection.addTrack(track, stream));
+    document.getElementById('videoDisplay').srcObject = stream; // Show local preview
+
+    // --- NEW BITRATE BOOSTER CODE STARTS HERE ---
+    const senders = peerConnection.getSenders();
+    const videoSender = senders.find(s => s.track.kind === 'video');
+
+    if (videoSender) {
+        const params = videoSender.getParameters();
+        if (!params.encodings) params.encodings = [{}];
+        
+        // Set max bitrate to 10 Mbps (10,000,000 bps)
+        params.encodings[0].maxBitrate = 1000000000; 
+        
+        await videoSender.setParameters(params);
+    }
+    // --- NEW BITRATE BOOSTER CODE ENDS HERE ---
+
+    // Create Offer
+    const offer = await peerConnection.createOffer();
+                    await peerConnection.setLocalDescription(offer);
+                
+                updateStatus("Gathering network candidates... Please wait...");
+                document.getElementById('createOfferBtn').disabled = true;
+
+            } catch (err) {
+                alert("Error: " + err.message);
+            }
+        }
+
+        // --- LOGIC FOR RECEIVING (Both Answerer and Offerer use this) ---
+        async function acceptRemote() {
+            const remoteData = document.getElementById('remoteSdp').value;
+            if (!remoteData) return alert("Please paste the code first!");
+
+            try {
+                const desc = new RTCSessionDescription(JSON.parse(remoteData));
+                await peerConnection.setRemoteDescription(desc);
+
+                if (desc.type === "offer") {
+                    // If we received an Offer, we are the Receiver. Create an Answer.
+                    updateStatus("Offer Accepted. Creating Answer...");
+                    const answer = await peerConnection.createAnswer();
+                    await peerConnection.setLocalDescription(answer);
+                    updateStatus("Gathering network candidates... Please wait...");
+                } else {
+                    // If we received an Answer, we are the Sender. Connection is done.
+                    updateStatus("Answer Accepted. Connection Establishing...");
+                }
+            } catch (err) {
+                alert("Invalid Code. Make sure you copied the whole thing!");
+                console.error(err);
+            }
+        }
+
+        // Utility
+        function copyToClipboard() {
+            const copyText = document.getElementById("localSdp");
+            copyText.select();
+            document.execCommand("copy");
+            alert("Copied to clipboard! Send this to your friend.");
+        }
+
+        function updateStatus(msg) {
+            document.getElementById('statusMessage').innerText = "Status: " + msg;
+        }
+    </script>
+</body>
+</html>
